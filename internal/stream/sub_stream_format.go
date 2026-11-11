@@ -181,7 +181,18 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit) error {
 	size := unitSize(u)
 	ssf.streamFormat.inboundBytes.Add(size)
 
-	ssf.streamFormat.writeRTSP(u.RTPPackets, u.NTP)
+	// u.NTP is the absolute time of the first packet. Packets of the same unit
+	// can carry later timestamps (e.g. a unit with several audio access units),
+	// and RTCP sender reports pair the last packet's timestamp with its NTP,
+	// so each packet needs the NTP that matches its own timestamp.
+	for i, pkt := range u.RTPPackets {
+		ntp := u.NTP
+		if diff := int32(pkt.Timestamp - u.RTPPackets[0].Timestamp); diff != 0 {
+			clockRate := ssf.streamFormat.outFormat.ClockRate()
+			ntp = ntp.Add(time.Duration(diff) * time.Second / time.Duration(clockRate))
+		}
+		ssf.streamFormat.writeRTSP(u.RTPPackets[i:i+1], ntp)
+	}
 
 	for sr, onData := range ssf.streamFormat.onDatas {
 		sr.push(func() error {
