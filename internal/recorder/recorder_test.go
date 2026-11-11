@@ -2129,9 +2129,11 @@ func TestRecorderFMP4SegmentIndexAudioVideo(t *testing.T) {
 			// - part 3 starts at 1600ms on the IDR and takes V1600 A1600 V2000 A2000 V2400 (ends at 2800ms);
 			//   A2400 starts part 4.
 			// - part 4 starts at 2400ms with audio, takes V2800 (not sync) and A2800.
+			// The start of a part is the time of its first video sample:
+			// V0 for part 1, V1200 for part 2, V1600 for part 3, V2800 for part 4.
 			name:           "keyframe starts a part",
 			idrMS:          1600,
-			expectedStarts: []time.Duration{0, 800 * time.Millisecond, 1600 * time.Millisecond, 2400 * time.Millisecond},
+			expectedStarts: []time.Duration{0, 1200 * time.Millisecond, 1600 * time.Millisecond, 2800 * time.Millisecond},
 			expectedSync:   []bool{true, false, true, false},
 		},
 		{
@@ -2142,9 +2144,11 @@ func TestRecorderFMP4SegmentIndexAudioVideo(t *testing.T) {
 			// - part 3 starts at 1600ms with audio, takes V2000 (not sync) A2000 V2400;
 			//   A2400 starts part 4.
 			// - part 4 starts at 2400ms with audio, takes V2800 (not sync) and A2800.
+			// The start of a part is the time of its first video sample:
+			// V0 for part 1, V1200 (the IDR) for part 2, V2000 for part 3, V2800 for part 4.
 			name:           "keyframe joins part with only audio",
 			idrMS:          1200,
-			expectedStarts: []time.Duration{0, 800 * time.Millisecond, 1600 * time.Millisecond, 2400 * time.Millisecond},
+			expectedStarts: []time.Duration{0, 1200 * time.Millisecond, 2000 * time.Millisecond, 2800 * time.Millisecond},
 			expectedSync:   []bool{true, true, false, false},
 		},
 	} {
@@ -2173,6 +2177,55 @@ func TestRecorderFMP4SegmentIndexAudioVideo(t *testing.T) {
 				require.Equal(t, ca.expectedSync[i], part.sync, "part %d", i)
 			}
 		})
+	}
+}
+
+func TestRecorderFMP4SegmentIndexSegmentStartsWithAudio(t *testing.T) {
+	desc := segmentIndexAudioVideoDesc()
+
+	// audio every 400ms from 0 to 3200ms, video every 400ms from 100ms to 3300ms,
+	// each audio unit written before the video unit 100ms later, IDR at 100ms only.
+	// A track writes a sample when the next one of the same track arrives, so the
+	// last unit of each track is never written. Samples are written in this order,
+	// each one 400ms long:
+	// A0 V100 A400 V500 A800 V900 A1200 V1300 A1600 V1700 A2000 V2100 A2400 V2500 A2800 V2900
+	// The segment starts at A0 and ends at 3300ms, when V2900 ends.
+	// - part 1 starts at 0ms with audio, takes A0 V100 (IDR) A400 V500 A800 (ends at 1200ms);
+	//   V900 finds the duration reached and starts part 2.
+	//   Sync, and its start is the time of the IDR, 100ms, not 0ms.
+	// - part 2 starts at 900ms, takes V900 (not sync) A1200 V1300 A1600 (ends at 2000ms);
+	//   V1700 starts part 3.
+	// - part 3 starts at 1700ms, takes V1700 A2000 V2100 A2400 (ends at 2800ms);
+	//   V2500 starts part 4.
+	// - part 4 starts at 2500ms, takes V2500 A2800 V2900.
+	res := recordSegmentIndexTest(t, desc, conf.RecordFormatFMP4, true, func(subStream *stream.SubStream) {
+		basePTS := 10 * time.Second
+		baseNTP := time.Date(2008, 5, 20, 22, 15, 25, 0, time.UTC)
+
+		for ms := 0; ms <= 3200; ms += 400 {
+			d := time.Duration(ms) * time.Millisecond
+			subStream.WriteUnit(desc.Medias[1], desc.Medias[1].Formats[0],
+				aacIndexUnit(basePTS+d, baseNTP.Add(d)))
+
+			v := d + 100*time.Millisecond
+			subStream.WriteUnit(desc.Medias[0], desc.Medias[0].Formats[0],
+				h264IndexUnit(basePTS+v, baseNTP.Add(v), ms == 0))
+		}
+	})
+
+	parts := checkSegmentIndex(t, res, 3300*time.Millisecond)
+
+	require.Len(t, parts, 4)
+	expectedStarts := []time.Duration{
+		100 * time.Millisecond,
+		900 * time.Millisecond,
+		1700 * time.Millisecond,
+		2500 * time.Millisecond,
+	}
+	expectedSync := []bool{true, false, false, false}
+	for i, part := range parts {
+		require.Equal(t, expectedStarts[i], part.start, "part %d", i)
+		require.Equal(t, expectedSync[i], part.sync, "part %d", i)
 	}
 }
 

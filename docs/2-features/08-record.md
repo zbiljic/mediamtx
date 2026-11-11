@@ -85,7 +85,7 @@ The index is a [JSON Lines](https://jsonlines.org/) file (UTF-8, one JSON value 
 - Each following array is a part, in the order in which parts appear in the segment, and has the elements `[offset, size, start, sync]`:
 
   - `offset` and `size` are the position and the length of the part (a `moof` and a `mdat` box) in bytes. Parts are contiguous: the offset of the first part is the size of the initialization section, and the offset of every other part is the offset plus the size of the previous one.
-  - `start` is the time of the first sample of the part, in nanoseconds from the beginning of the segment. The first sample can belong to any track: when a part begins with audio, the first video keyframe of a `sync` part can be slightly later than `start` (by at most the gap between the audio sample and the keyframe).
+  - `start` is the time (decode time) of the first video sample of the part, or of its first sample when the part holds no video, in nanoseconds from the beginning of the segment. For a `sync` part, it is therefore the time of its keyframe. The `start` of the first part can be greater than zero when the segment begins with audio.
   - `sync` is `true` when a decoder can start decoding at this part, i.e. when the part contains video and the first sample of each video track in the part is a keyframe, or when no video has been received on the stream. `sync` is `false` when the part begins in the middle of a group of pictures, and also when the stream has video but the part holds only audio.
 
   The duration of a part is not stored: it is the `start` of the next part minus its own `start`, and, for the last part, the `duration` of the footer minus its own `start`.

@@ -228,7 +228,7 @@ func (s *formatFMP4Segment) closeCurPart() error {
 	}
 
 	if s.index != nil {
-		s.index.writePart(s.size, cw.n, s.curPart.startDTS-s.curPart.segmentStartDTS, s.curPart.isSync(s.f.hasVideo))
+		s.index.writePart(s.size, cw.n, s.curPart.indexStart(), s.curPart.isSync(s.f.hasVideo))
 	}
 	s.size += cw.n
 

@@ -47,6 +47,9 @@ type formatFMP4Part struct {
 	partTracks map[*formatFMP4Track]*fmp4.PartTrack
 	size       uint64
 	endDTS     time.Duration
+
+	videoStartDTS time.Duration
+	hasVideoStart bool
 }
 
 func (p *formatFMP4Part) initialize() {
@@ -72,6 +75,11 @@ func (p *formatFMP4Part) write(track *formatFMP4Track, sample *formatFMP4Sample,
 				int64(track.initTrack.TimeScale), int64(time.Second))),
 		}
 		p.partTracks[track] = partTrack
+	}
+
+	if !p.hasVideoStart && track.initTrack.Codec.IsVideo() {
+		p.videoStartDTS = dts
+		p.hasVideoStart = true
 	}
 
 	partTrack.Samples = append(partTrack.Samples, sample.Sample)
@@ -113,4 +121,13 @@ func (p *formatFMP4Part) isSync(hasVideo bool) bool {
 
 func (p *formatFMP4Part) duration() time.Duration {
 	return p.endDTS - p.startDTS
+}
+
+// indexStart returns the time of the part in the segment index:
+// the decode time of its first video sample, or of its first sample when it has no video.
+func (p *formatFMP4Part) indexStart() time.Duration {
+	if p.hasVideoStart {
+		return p.videoStartDTS - p.segmentStartDTS
+	}
+	return p.startDTS - p.segmentStartDTS
 }
