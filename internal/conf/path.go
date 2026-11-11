@@ -324,14 +324,15 @@ type Path struct {
 	Forward Forward `json:"forward"`
 
 	// Record
-	Record                bool         `json:"record"`
-	Playback              *bool        `json:"playback,omitempty" deprecated:"true"`
-	RecordPath            string       `json:"recordPath"`
-	RecordFormat          RecordFormat `json:"recordFormat"`
-	RecordPartDuration    Duration     `json:"recordPartDuration"`
-	RecordMaxPartSize     StringSize   `json:"recordMaxPartSize"`
-	RecordSegmentDuration Duration     `json:"recordSegmentDuration"`
-	RecordDeleteAfter     Duration     `json:"recordDeleteAfter"`
+	Record                     bool         `json:"record"`
+	Playback                   *bool        `json:"playback,omitempty" deprecated:"true"`
+	RecordPath                 string       `json:"recordPath"`
+	RecordFormat               RecordFormat `json:"recordFormat"`
+	RecordPartDuration         Duration     `json:"recordPartDuration"`
+	RecordMaxPartSize          StringSize   `json:"recordMaxPartSize"`
+	RecordSegmentDuration      Duration     `json:"recordSegmentDuration"`
+	RecordSegmentRoundDuration Duration     `json:"recordSegmentRoundDuration"`
+	RecordDeleteAfter          Duration     `json:"recordDeleteAfter"`
 
 	// Authentication (deprecated)
 	PublishUser *HashableCredential `json:"publishUser,omitempty" deprecated:"true"`
@@ -995,6 +996,10 @@ func (pconf *Path) validate(
 		!strings.Contains(pconf.RecordPath, "%s") {
 		l.Log(logger.Warn, "path '%s': recordPath without '%%z' causes segments to be overwritten "+
 			"or placed at wrong time during daylight saving time switches", name)
+	}
+
+	if pconf.RecordSegmentRoundDuration < 0 {
+		return fmt.Errorf("'recordSegmentRoundDuration' cannot be negative")
 	}
 
 	if pconf.RecordDeleteAfter != 0 && pconf.RecordDeleteAfter < pconf.RecordSegmentDuration {
