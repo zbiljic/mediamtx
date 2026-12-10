@@ -154,5 +154,7 @@ func (a *API) onRecordingsSegmentsDelete(ctx *gin.Context) {
 		return
 	}
 
+	os.Remove(recordstore.SegmentIndexPath(segmentPath))
+
 	a.writeOK(ctx)
 }

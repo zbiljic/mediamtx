@@ -601,6 +601,11 @@ pathDefaults:
   # Everything received before is discarded, and this happens every time the recording is restarted.
   # Set to 0s to disable.
   recordStartRoundDuration: 0s
+  # Write an index file next to each fMP4 segment, with the byte range,
+  # start time and keyframe status of each part, and start a new part on video keyframes.
+  # The file has the name of the segment with the extension .index.jsonl.
+  # Not available with MPEG-TS.
+  recordSegmentIndex: false
   # Delete segments after this timespan.
   # Set to 0s to disable automatic deletion.
   recordDeleteAfter: 1d

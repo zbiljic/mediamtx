@@ -126,6 +126,8 @@ type formatFMP4Segment struct {
 
 	path           string
 	fi             *os.File
+	size           int64
+	index          *formatFMP4Index
 	curPart        *formatFMP4Part
 	endDTS         time.Duration
 	nextPartNumber uint32
@@ -163,6 +165,10 @@ func (s *formatFMP4Segment) close() error {
 			err = err2
 		}
 
+		if s.index != nil {
+			s.index.close(err2 == nil, s.size, duration)
+		}
+
 		if err2 == nil {
 			s.f.ri.onSegmentComplete(s.path, duration)
 		}
@@ -188,8 +194,10 @@ func (s *formatFMP4Segment) closeCurPart() error {
 
 		s.f.ri.onSegmentCreate(s.path)
 
+		cw := &countingWriter{w: fi}
+
 		err = writeInit(
-			fi,
+			cw,
 			s.f.ri.streamID,
 			s.number,
 			s.startDTS,
@@ -201,9 +209,30 @@ func (s *formatFMP4Segment) closeCurPart() error {
 		}
 
 		s.fi = fi
+		s.size = cw.n
+
+		if s.f.ri.segmentIndex {
+			s.index = &formatFMP4Index{
+				ri:   s.f.ri,
+				path: recordstore.SegmentIndexPath(s.path),
+			}
+			s.index.initialize(s.size)
+		}
 	}
 
-	return s.curPart.close(s.fi)
+	cw := &countingWriter{w: s.fi}
+
+	err := s.curPart.close(cw)
+	if err != nil {
+		return err
+	}
+
+	if s.index != nil {
+		s.index.writePart(s.size, cw.n, s.curPart.startDTS-s.curPart.segmentStartDTS, s.curPart.isSync(s.f.hasVideo))
+	}
+	s.size += cw.n
+
+	return nil
 }
 
 func (s *formatFMP4Segment) write(track *formatFMP4Track, sample *formatFMP4Sample, dts time.Duration) error {
@@ -221,7 +250,8 @@ func (s *formatFMP4Segment) write(track *formatFMP4Track, sample *formatFMP4Samp
 		}
 		s.curPart.initialize()
 		s.nextPartNumber++
-	} else if s.curPart.duration() >= s.f.ri.partDuration {
+	} else if s.curPart.duration() >= s.f.ri.partDuration ||
+		(s.f.ri.segmentIndex && s.curPart.needsCutBefore(track, sample)) {
 		err := s.closeCurPart()
 		s.curPart = nil
 

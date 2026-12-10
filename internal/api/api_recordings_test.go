@@ -460,3 +460,82 @@ func TestRecordingsDeleteSegmentOutsideBase(t *testing.T) {
 		})
 	}
 }
+
+func TestRecordingsDeleteSegmentIndex(t *testing.T) {
+	for _, ca := range []string{"segment and index", "index only"} {
+		t.Run(ca, func(t *testing.T) {
+			dir := t.TempDir()
+
+			cnf := tempConf(t, "pathDefaults:\n"+
+				"  recordPath: "+filepath.Join(dir, "%path/%Y-%m-%d_%H-%M-%S-%f")+"\n"+
+				"paths:\n"+
+				"  all_others:\n")
+
+			a := api.API{
+				Address:      "localhost:9997",
+				ReadTimeout:  conf.Duration(10 * time.Second),
+				WriteTimeout: conf.Duration(10 * time.Second),
+				AuthManager:  test.NilAuthManager,
+				Parent:       &testParent{conf: cnf},
+			}
+			err := a.Initialize()
+			require.NoError(t, err)
+			defer a.Close()
+
+			err = os.MkdirAll(filepath.Join(dir, "group", "cam1"), 0o755)
+			require.NoError(t, err)
+
+			segmentPath := filepath.Join(dir, "group", "cam1", "2008-11-07_11-22-00-900000.mp4")
+			if ca == "segment and index" {
+				err = os.WriteFile(segmentPath, []byte(""), 0o644)
+				require.NoError(t, err)
+			}
+
+			indexPath := filepath.Join(dir, "group", "cam1", "2008-11-07_11-22-00-900000.index.jsonl")
+			err = os.WriteFile(indexPath, []byte(""), 0o644)
+			require.NoError(t, err)
+
+			// index of another segment
+			otherIndexPath := filepath.Join(dir, "group", "cam1", "2008-11-07_11-23-00-900000.index.jsonl")
+			err = os.WriteFile(otherIndexPath, []byte(""), 0o644)
+			require.NoError(t, err)
+
+			tr := &http.Transport{}
+			defer tr.CloseIdleConnections()
+			hc := &http.Client{Transport: tr}
+
+			u, err := url.Parse("http://localhost:9997/v3/recordings/segments/delete")
+			require.NoError(t, err)
+
+			v := url.Values{}
+			v.Set("path", "group/cam1")
+			v.Set("start", time.Date(2008, 11, 7, 11, 22, 0, 900000000, time.Local).Format(time.RFC3339Nano))
+			u.RawQuery = v.Encode()
+
+			req, err := http.NewRequest(http.MethodDelete, u.String(), nil)
+			require.NoError(t, err)
+
+			resp, err := hc.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+
+			_, err = os.Stat(otherIndexPath)
+			require.NoError(t, err)
+
+			if ca == "segment and index" {
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+
+				_, err = os.Stat(segmentPath)
+				require.True(t, os.IsNotExist(err))
+				_, err = os.Stat(indexPath)
+				require.True(t, os.IsNotExist(err))
+			} else {
+				// the segment does not exist: the request fails and the index is left alone
+				require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+				_, err = os.Stat(indexPath)
+				require.NoError(t, err)
+			}
+		})
+	}
+}

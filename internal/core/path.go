@@ -483,6 +483,7 @@ func (pa *path) doReloadConf(newConf *conf.Path) {
 			newConf.RecordSegmentDuration != oldConf.RecordSegmentDuration ||
 			newConf.RecordSegmentRoundDuration != oldConf.RecordSegmentRoundDuration ||
 			newConf.RecordStartRoundDuration != oldConf.RecordStartRoundDuration ||
+			newConf.RecordSegmentIndex != oldConf.RecordSegmentIndex ||
 			newConf.RecordDeleteAfter != oldConf.RecordDeleteAfter ||
 			newConf.AlwaysAvailableRecorded != oldConf.AlwaysAvailableRecorded) {
 		pa.recorder.Close()
@@ -1067,6 +1068,7 @@ func (pa *path) startRecording() {
 		SegmentDuration:      time.Duration(pa.conf.RecordSegmentDuration),
 		SegmentRoundDuration: time.Duration(pa.conf.RecordSegmentRoundDuration),
 		StartRoundDuration:   time.Duration(pa.conf.RecordStartRoundDuration),
+		SegmentIndex:         pa.conf.RecordSegmentIndex,
 		PathName:             pa.name,
 		Stream:               pa.stream,
 		OnSegmentCreate: func(segmentPath string) {

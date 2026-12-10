@@ -46,12 +46,63 @@ pathDefaults:
   # Delay the start of a recording until the local time reaches a multiple of this duration,
   # in order to align the first segment to the clock. Set to 0s to disable.
   recordStartRoundDuration: 0s
+  # Write an index file next to each fMP4 segment, with the byte range,
+  # start time and keyframe status of each part, and start a new part on video keyframes.
+  # The file has the name of the segment with the extension .index.jsonl.
+  # Not available with MPEG-TS.
+  recordSegmentIndex: no
   # Delete segments after this timespan.
   # Set to 0s to disable automatic deletion.
   recordDeleteAfter: 1d
 ```
 
 All available recording parameters are listed in the [configuration file](../6-references/1-configuration-file.md).
+
+## Segment index
+
+When `recordSegmentIndex` is enabled, a small index file is written next to each fMP4 segment. It lists the byte range, start time and keyframe status of every part of the segment, so that a consumer can read a few seconds of a long segment (for instance with an HTTP range request) without reading and parsing the whole file.
+
+```yml
+pathDefaults:
+  record: yes
+  recordFormat: fmp4
+  recordSegmentIndex: yes
+```
+
+The index has the name of the segment with its extension replaced by `.index.jsonl`. For instance, the index of `2026-11-05_06-26-05-196523.mp4` is `2026-11-05_06-26-05-196523.index.jsonl`. The index is not listed as a segment by the playback server.
+
+The index is a [JSON Lines](https://jsonlines.org/) file (UTF-8, one JSON value per line) with three kinds of lines:
+
+```
+{"version":1,"format":"fmp4","init":{"offset":0,"size":1216}}
+[1216,183422,0,true]
+[184638,90112,1001000000,false]
+{"size":274750,"duration":2000000000}
+```
+
+- The first line is the header, an object. `version` is the version of the index format (currently `1`), `format` is the format of the segment (currently always `"fmp4"`), `init` is the byte range of the initialization section (`ftyp` and `moov` boxes) at the beginning of the segment.
+
+- Each following array is a part, in the order in which parts appear in the segment, and has the elements `[offset, size, start, sync]`:
+
+  - `offset` and `size` are the position and the length of the part (a `moof` and a `mdat` box) in bytes. Parts are contiguous: the offset of the first part is the size of the initialization section, and the offset of every other part is the offset plus the size of the previous one.
+  - `start` is the time of the first sample of the part, in nanoseconds from the beginning of the segment. The first sample can belong to any track: when a part begins with audio, the first video keyframe of a `sync` part can be slightly later than `start` (by at most the gap between the audio sample and the keyframe).
+  - `sync` is `true` when a decoder can start decoding at this part, i.e. when the part contains video and the first sample of each video track in the part is a keyframe, or when no video has been received on the stream. `sync` is `false` when the part begins in the middle of a group of pictures, and also when the stream has video but the part holds only audio.
+
+  The duration of a part is not stored: it is the `start` of the next part minus its own `start`, and, for the last part, the `duration` of the footer minus its own `start`.
+
+- The last line is the footer, an object. `size` is the size in bytes of the completed segment and `duration` is its duration in nanoseconds. The footer is written when the segment is closed; an index without a footer belongs to a segment that is still being recorded or that was not closed cleanly.
+
+Lines are appended while the segment is recorded, one per part, and the footer is written before the `runOnRecordSegmentComplete` hook is called. Readers must be prepared to handle the following cases:
+
+- a crash can truncate the last line: a last line that is not valid JSON must be ignored;
+- elements after the fourth in a part array must be ignored, since columns can be added in the future;
+- an index with an unknown `version`, or no index at all, must be treated as if the segment had no index.
+
+When the option is enabled, the recorder also starts a new part every time a video keyframe arrives in a part that began in the middle of a group of pictures, in addition to starting one every `recordPartDuration`. Parts that already begin with a keyframe are not split before `recordPartDuration`. Therefore, a player can start playing at any part with `sync` set to `true`.
+
+The index is a convenience: if it cannot be written, a warning is printed and the segment is recorded normally, without an index.
+
+When a segment is deleted by _MediaMTX_ (automatically, through `recordDeleteAfter`, or through the API), its index is deleted too. Segments recorded in the MPEG-TS format don't have an index, even when the option is enabled.
 
 ## Remote upload
 

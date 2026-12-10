@@ -84,6 +84,33 @@ func (p *formatFMP4Part) write(track *formatFMP4Track, sample *formatFMP4Sample,
 	return nil
 }
 
+// needsCutBefore returns whether a sample must start a new part instead of joining this one:
+// a video keyframe arrives in a part whose video starts in the middle of a GOP.
+func (p *formatFMP4Part) needsCutBefore(track *formatFMP4Track, sample *formatFMP4Sample) bool {
+	if !track.initTrack.Codec.IsVideo() || sample.IsNonSyncSample {
+		return false
+	}
+
+	partTrack, ok := p.partTracks[track]
+	return ok && partTrack.Samples[0].IsNonSyncSample
+}
+
+// isSync returns whether a decoder can start at this part.
+func (p *formatFMP4Part) isSync(hasVideo bool) bool {
+	videoFound := false
+
+	for track, partTrack := range p.partTracks {
+		if track.initTrack.Codec.IsVideo() {
+			if partTrack.Samples[0].IsNonSyncSample {
+				return false
+			}
+			videoFound = true
+		}
+	}
+
+	return videoFound || !hasVideo
+}
+
 func (p *formatFMP4Part) duration() time.Duration {
 	return p.endDTS - p.startDTS
 }

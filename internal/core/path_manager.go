@@ -34,6 +34,7 @@ func pathConfCanBeUpdated(oldPathConf *conf.Path, newPathConf *conf.Path) bool {
 	clone.RecordSegmentDuration = newPathConf.RecordSegmentDuration
 	clone.RecordSegmentRoundDuration = newPathConf.RecordSegmentRoundDuration
 	clone.RecordStartRoundDuration = newPathConf.RecordStartRoundDuration
+	clone.RecordSegmentIndex = newPathConf.RecordSegmentIndex
 	clone.RecordDeleteAfter = newPathConf.RecordDeleteAfter
 
 	clone.RPICameraBrightness = newPathConf.RPICameraBrightness

@@ -1,6 +1,7 @@
 package recordstore
 
 import (
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -74,6 +75,13 @@ func PathAddExtension(path string, format conf.RecordFormat) string {
 	default:
 		return path + ".mp4"
 	}
+}
+
+// SegmentIndexPath returns the path of the index file of a segment:
+// the path of the segment with its extension replaced by ".index.jsonl".
+// The extension .mp4 or .ts is not kept, in order not to be mistaken for a segment.
+func SegmentIndexPath(segmentPath string) string {
+	return strings.TrimSuffix(segmentPath, filepath.Ext(segmentPath)) + ".index.jsonl"
 }
 
 // CommonPath returns the common path between all segments with given recording path.

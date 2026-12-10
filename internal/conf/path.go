@@ -333,6 +333,7 @@ type Path struct {
 	RecordSegmentDuration      Duration     `json:"recordSegmentDuration"`
 	RecordSegmentRoundDuration Duration     `json:"recordSegmentRoundDuration"`
 	RecordStartRoundDuration   Duration     `json:"recordStartRoundDuration"`
+	RecordSegmentIndex         bool         `json:"recordSegmentIndex"`
 	RecordDeleteAfter          Duration     `json:"recordDeleteAfter"`
 
 	// Authentication (deprecated)
@@ -474,6 +475,7 @@ func (pconf *Path) setDefaults() {
 	pconf.RecordPartDuration = Duration(1 * time.Second)
 	pconf.RecordMaxPartSize = 50 * 1024 * 1024
 	pconf.RecordSegmentDuration = 3600 * Duration(time.Second)
+	pconf.RecordSegmentIndex = false
 	pconf.RecordDeleteAfter = 24 * 3600 * Duration(time.Second)
 
 	// Publisher source

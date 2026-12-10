@@ -1,6 +1,7 @@
 package recordstore_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -147,6 +148,41 @@ func TestPathEncodeDecodeLocal(t *testing.T) {
 			ok := dec.Decode(format, p.Encode(format))
 			require.Equal(t, true, ok)
 			require.True(t, p.Start.Equal(dec.Start))
+		})
+	}
+}
+
+func TestSegmentIndexPath(t *testing.T) {
+	for _, ca := range []struct {
+		segment string
+		index   string
+	}{
+		{
+			"/rec/mypath/2026-11-05_06-26-05-196523.mp4",
+			"/rec/mypath/2026-11-05_06-26-05-196523.index.jsonl",
+		},
+		{
+			"/rec/mypath/2026-11-05_06-26-05-196523.ts",
+			"/rec/mypath/2026-11-05_06-26-05-196523.index.jsonl",
+		},
+		{
+			"rec/my.path/2026-11-05_06-26-05-196523_+0100.mp4",
+			"rec/my.path/2026-11-05_06-26-05-196523_+0100.index.jsonl",
+		},
+	} {
+		require.Equal(t, ca.index, recordstore.SegmentIndexPath(ca.segment))
+	}
+}
+
+func TestPathDecodeIgnoresIndex(t *testing.T) {
+	for _, ca := range pathCases {
+		t.Run(ca.name, func(t *testing.T) {
+			var dec recordstore.Path
+			ok := dec.Decode(ca.format, recordstore.SegmentIndexPath(ca.enc))
+			require.Equal(t, false, ok)
+
+			ok = dec.Decode(strings.TrimSuffix(ca.format, ".mp4")+".ts", recordstore.SegmentIndexPath(ca.enc))
+			require.Equal(t, false, ok)
 		})
 	}
 }

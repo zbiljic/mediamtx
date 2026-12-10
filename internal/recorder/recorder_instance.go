@@ -20,6 +20,7 @@ type recorderInstance struct {
 	segmentDuration      time.Duration
 	segmentRoundDuration time.Duration
 	startRoundDuration   time.Duration
+	segmentIndex         bool
 	pathName             string
 	stream               *stream.Stream
 	onSegmentCreate      OnSegmentCreateFunc

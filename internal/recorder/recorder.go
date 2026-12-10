@@ -28,6 +28,7 @@ type Recorder struct {
 	SegmentDuration      time.Duration
 	SegmentRoundDuration time.Duration
 	StartRoundDuration   time.Duration
+	SegmentIndex         bool
 	PathName             string
 	Stream               *stream.Stream
 	OnSegmentCreate      OnSegmentCreateFunc
@@ -71,6 +72,7 @@ func (r *Recorder) Initialize() {
 		segmentDuration:      r.SegmentDuration,
 		segmentRoundDuration: r.SegmentRoundDuration,
 		startRoundDuration:   r.StartRoundDuration,
+		segmentIndex:         r.SegmentIndex,
 		pathName:             r.PathName,
 		stream:               r.Stream,
 		onSegmentCreate:      r.OnSegmentCreate,
@@ -121,6 +123,7 @@ func (r *Recorder) run() {
 			segmentDuration:      r.SegmentDuration,
 			segmentRoundDuration: r.SegmentRoundDuration,
 			startRoundDuration:   r.StartRoundDuration,
+			segmentIndex:         r.SegmentIndex,
 			pathName:             r.PathName,
 			stream:               r.Stream,
 			onSegmentCreate:      r.OnSegmentCreate,

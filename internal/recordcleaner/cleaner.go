@@ -132,6 +132,7 @@ func (c *Cleaner) deleteExpiredSegments(now time.Time, pathName string, pathConf
 	for _, seg := range segments {
 		c.Log(logger.Debug, "removing %s", seg.Fpath)
 		os.Remove(seg.Fpath)
+		os.Remove(recordstore.SegmentIndexPath(seg.Fpath))
 	}
 
 	return nil

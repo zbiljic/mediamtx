@@ -162,3 +162,34 @@ func TestFindSegmentsCanceledContext(t *testing.T) {
 	)
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+func TestFindSegmentsIgnoreIndex(t *testing.T) {
+	dir := t.TempDir()
+
+	err := os.Mkdir(filepath.Join(dir, "path1"), 0o755)
+	require.NoError(t, err)
+
+	segmentPath := filepath.Join(dir, "path1", "2015-05-19_22-15-25-000427.mp4")
+	err = os.WriteFile(segmentPath, []byte{1}, 0o644)
+	require.NoError(t, err)
+
+	err = os.WriteFile(recordstore.SegmentIndexPath(segmentPath), []byte{1}, 0o644)
+	require.NoError(t, err)
+
+	pathConf := &conf.Path{
+		Name:         "~^.*$",
+		Regexp:       regexp.MustCompile("^.*$"),
+		RecordPath:   filepath.Join(dir, "%path/%Y-%m-%d_%H-%M-%S-%f"),
+		RecordFormat: conf.RecordFormatFMP4,
+	}
+
+	segments, err := recordstore.FindSegments(context.Background(), pathConf, "path1", nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, []*recordstore.Segment{{
+		Fpath: segmentPath,
+		Start: time.Date(2015, 5, 19, 22, 15, 25, 427000, time.Local),
+	}}, segments)
+
+	paths := recordstore.FindAllPathsWithSegments(map[string]*conf.Path{"~^.*$": pathConf})
+	require.Equal(t, []string{"path1"}, paths)
+}

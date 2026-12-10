@@ -95,6 +95,7 @@ func TestConfFromFile(t *testing.T) {
 			RecordPartDuration:         conf.Duration(1 * time.Second),
 			RecordMaxPartSize:          50 * 1024 * 1024,
 			RecordSegmentDuration:      3600000000000,
+			RecordSegmentIndex:         false,
 			RecordDeleteAfter:          86400000000000,
 			RTSPUDPSourcePortRange:     []uint{32768, 60999},
 			MoQTransport:               conf.MoQTransportQUIC,

@@ -1190,6 +1190,8 @@ components:
           type: string
         recordStartRoundDuration:
           type: string
+        recordSegmentIndex:
+          type: boolean
         rpiCameraAWB:
           type: string
         rpiCameraAWBGains:
