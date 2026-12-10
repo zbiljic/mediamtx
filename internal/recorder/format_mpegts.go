@@ -60,6 +60,7 @@ type formatMPEGTS struct {
 
 	dw             *dynamicWriter
 	bw             *bufio.Writer
+	cw             *countingWriter
 	mw             *mpegts.Writer
 	hasVideo       bool
 	currentSegment *formatMPEGTSSegment
@@ -428,7 +429,9 @@ func (f *formatMPEGTS) initialize() bool {
 	f.dw = &dynamicWriter{}
 	f.bw = bufio.NewWriterSize(f.dw, mpegtsBufferSize)
 
-	f.mw = &mpegts.Writer{W: f.bw, Tracks: tracks}
+	f.cw = &countingWriter{w: f.bw}
+
+	f.mw = &mpegts.Writer{W: f.cw, Tracks: tracks}
 	err := f.mw.Initialize()
 	if err != nil {
 		panic(err)

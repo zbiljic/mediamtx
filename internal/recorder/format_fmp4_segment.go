@@ -127,7 +127,7 @@ type formatFMP4Segment struct {
 	path           string
 	fi             *os.File
 	size           int64
-	index          *formatFMP4Index
+	index          *segmentIndexWriter
 	curPart        *formatFMP4Part
 	endDTS         time.Duration
 	nextPartNumber uint32
@@ -212,11 +212,11 @@ func (s *formatFMP4Segment) closeCurPart() error {
 		s.size = cw.n
 
 		if s.f.ri.segmentIndex {
-			s.index = &formatFMP4Index{
+			s.index = &segmentIndexWriter{
 				ri:   s.f.ri,
 				path: recordstore.SegmentIndexPath(s.path),
 			}
-			s.index.initialize(s.size)
+			s.index.initializeFMP4(s.size)
 		}
 	}
 

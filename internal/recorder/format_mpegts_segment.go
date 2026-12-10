@@ -19,6 +19,7 @@ type formatMPEGTSSegment struct {
 	startNTP          time.Time
 	endAfterNTP       time.Time
 	log               logger.Writer
+	index             *formatMPEGTSIndex
 
 	path      string
 	fi        *os.File
@@ -33,6 +34,9 @@ func (s *formatMPEGTSSegment) initialize() {
 
 func (s *formatMPEGTSSegment) close() error {
 	err := s.flush()
+	if err == nil {
+		s.index.endPart()
+	}
 
 	if s.fi != nil {
 		s.log.Log(logger.Debug, "closing segment %s", s.path)
@@ -41,8 +45,10 @@ func (s *formatMPEGTSSegment) close() error {
 			err = err2
 		}
 
+		duration := s.lastDTS - s.startDTS
+		s.index.close(err2 == nil, duration)
+
 		if err2 == nil {
-			duration := s.lastDTS - s.startDTS
 			s.onSegmentComplete(s.path, duration)
 		}
 	}
@@ -68,6 +74,7 @@ func (s *formatMPEGTSSegment) Write(p []byte) (int, error) {
 		s.onSegmentCreate(s.path)
 
 		s.fi = fi
+		s.index.create(s.path)
 	}
 
 	return s.fi.Write(p)

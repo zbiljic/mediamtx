@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	amp4 "github.com/abema/go-mp4"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	rtspformat "github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
 	mcodecs "github.com/bluenviron/mediacommon/v2/pkg/formats/mp4/codecs"
@@ -2286,17 +2288,401 @@ func TestRecorderFMP4SegmentIndexDisabled(t *testing.T) {
 	require.Len(t, moofOffsets(t, res.segBytes), 3)
 }
 
+var errStopReading = errors.New("stop reading")
+
+// checkSegmentIndexMPEGTS checks the index of a MPEG-TS segment against the bytes of the segment,
+// and returns the parts. firstDTS is the time of the first unit of the segment.
+func checkSegmentIndexMPEGTS(
+	t *testing.T,
+	res *segmentIndexResult,
+	expectedDuration time.Duration,
+	firstDTS time.Duration,
+	hasVideo bool,
+	hasAudio bool,
+) []segmentIndexPart {
+	t.Helper()
+
+	indexPath := recordstore.SegmentIndexPath(res.segPath)
+	require.Equal(t, strings.TrimSuffix(res.segPath, ".ts")+".index.jsonl", indexPath)
+
+	entries, err := os.ReadDir(res.dir)
+	require.NoError(t, err)
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	require.Equal(t, []string{filepath.Base(indexPath), filepath.Base(res.segPath)}, names)
+
+	return checkSegmentIndexMPEGTSContent(t, res, expectedDuration, firstDTS, hasVideo, hasAudio)
+}
+
+// checkSegmentIndexMPEGTSContent is checkSegmentIndexMPEGTS without the check of the directory.
+func checkSegmentIndexMPEGTSContent(
+	t *testing.T,
+	res *segmentIndexResult,
+	expectedDuration time.Duration,
+	firstDTS time.Duration,
+	hasVideo bool,
+	hasAudio bool,
+) []segmentIndexPart {
+	t.Helper()
+
+	const packetSize = 188
+
+	indexPath := recordstore.SegmentIndexPath(res.segPath)
+
+	// the index was complete when OnSegmentComplete was called
+	hdr, parts, ftr := parseSegmentIndex(t, res.indexRead)
+
+	// and nothing changed afterwards
+	byts, err := os.ReadFile(indexPath)
+	require.NoError(t, err)
+	require.Equal(t, res.indexRead, byts)
+
+	// there is no init member
+	require.Equal(t, `{"version":1,"format":"mpegts"}`, string(bytes.SplitN(res.indexRead, []byte{'\n'}, 2)[0]))
+	require.Equal(t, 1, hdr.Version)
+	require.Equal(t, "mpegts", hdr.Format)
+
+	require.NotNil(t, ftr)
+	require.Equal(t, int64(len(res.segBytes)), ftr.Size)
+	require.Equal(t, int64(res.duration), ftr.Duration)
+	require.Equal(t, int64(expectedDuration), ftr.Duration)
+
+	require.Equal(t, 0, len(res.segBytes)%packetSize)
+	require.NotEmpty(t, parts)
+
+	next := int64(0)
+	for i, part := range parts {
+		require.Equal(t, next, part.offset, "part %d", i)
+		require.Greater(t, part.size, int64(0), "part %d", i)
+		require.Equal(t, int64(0), part.offset%packetSize, "part %d", i)
+		require.Equal(t, int64(0), part.size%packetSize, "part %d", i)
+		next += part.size
+	}
+	require.Equal(t, int64(len(res.segBytes)), next)
+
+	pid := func(pkt []byte) int {
+		return int(pkt[1]&0x1f)<<8 | int(pkt[2])
+	}
+
+	for i, part := range parts {
+		// every part begins with a PAT and a PMT
+		pat := res.segBytes[part.offset : part.offset+packetSize]
+		require.Equal(t, byte(0x47), pat[0], "part %d", i)
+		require.Equal(t, 0, pid(pat), "part %d", i)
+		require.Equal(t, byte(0), pat[4], "part %d", i) // pointer field
+		require.Equal(t, byte(0), pat[5], "part %d", i) // table ID of a PAT
+		pmtPID := int(pat[15]&0x1f)<<8 | int(pat[16])   // PID of the first program
+
+		pmt := res.segBytes[part.offset+packetSize : part.offset+2*packetSize]
+		require.Equal(t, byte(0x47), pmt[0], "part %d", i)
+		require.Equal(t, pmtPID, pid(pmt), "part %d", i)
+		require.Equal(t, byte(2), pmt[5], "part %d", i) // table ID of a PMT
+
+		// every part can be read on its own
+		r := &mpegts.Reader{R: bytes.NewReader(res.segBytes[part.offset : part.offset+part.size])}
+		err = r.Initialize()
+		require.NoError(t, err, "part %d", i)
+
+		var videoTrack *mpegts.Track
+		videos := 0
+		for _, track := range r.Tracks() {
+			if track.Codec.IsVideo() {
+				videoTrack = track
+				videos++
+			}
+		}
+		require.Equal(t, map[bool]int{false: 0, true: 1}[hasVideo], videos, "part %d", i)
+		require.Len(t, r.Tracks(), videos+map[bool]int{false: 0, true: 1}[hasAudio], "part %d", i)
+
+		if videoTrack == nil {
+			continue
+		}
+
+		// the first video access unit is an IDR exactly when the part is sync,
+		// and its time is the start of the part
+		found := false
+		var firstIDR bool
+		var firstVideoDTS time.Duration
+
+		r.OnDataH264(videoTrack, func(_ int64, dts int64, au [][]byte) error {
+			found = true
+			firstIDR = h264.IsRandomAccess(au)
+			firstVideoDTS = timestampToDuration(dts, 90000)
+			return errStopReading
+		})
+
+		for {
+			err = r.Read()
+			if err != nil {
+				break
+			}
+		}
+		require.ErrorIs(t, err, errStopReading, "part %d", i)
+		require.True(t, found, "part %d", i)
+
+		require.Equal(t, part.sync, firstIDR, "part %d", i)
+		require.Equal(t, part.start, firstVideoDTS-firstDTS, "part %d", i)
+	}
+
+	return parts
+}
+
 func TestRecorderMPEGTSSegmentIndex(t *testing.T) {
 	desc := segmentIndexVideoDesc()
 
+	// frames every 200ms from 0 to 3000ms, IDR at 0ms and 1400ms.
+	// Unlike fMP4, the frame at 3000ms is written. A frame takes one packet.
+	// Parts, by the rules of the index:
+	// - 0ms: starts on the IDR, takes the frames from 0ms to 800ms, ends at 1000ms when duration is reached.
+	//   It has the PAT and PMT written by the muxer at its beginning: 2 + 5 packets.
+	// - 1000ms: starts in the middle of a GOP, takes 1000ms and 1200ms, is cut at 1400ms by the IDR.
+	//   Explicit PAT and PMT: 2 + 2 packets.
+	// - 1400ms: starts on the IDR, takes the frames from 1400ms to 2200ms, ends at 2400ms when duration is reached.
+	//   Explicit PAT and PMT, then the muxer writes them again because of the IDR: 2 + 2 + 5 packets.
+	// - 2400ms: starts in the middle of a GOP, takes the frames from 2400ms to 3000ms, ends with the segment.
+	//   Explicit PAT and PMT: 2 + 4 packets.
+	res := recordSegmentIndexTest(t, desc, conf.RecordFormatMPEGTS, true,
+		writeSegmentIndexVideo(desc, func(ms int) bool { return ms == 0 || ms == 1400 }))
+
+	require.Equal(t, ".ts", filepath.Ext(res.segPath))
+
+	parts := checkSegmentIndexMPEGTS(t, res, 3000*time.Millisecond, 10*time.Second, true, false)
+
+	require.Len(t, parts, 4)
+	expectedStarts := []time.Duration{
+		0,
+		1000 * time.Millisecond,
+		1400 * time.Millisecond,
+		2400 * time.Millisecond,
+	}
+	expectedSync := []bool{true, false, true, false}
+	expectedSizes := []int64{7 * 188, 4 * 188, 9 * 188, 6 * 188}
+	for i, part := range parts {
+		require.Equal(t, expectedStarts[i], part.start, "part %d", i)
+		require.Equal(t, expectedSync[i], part.sync, "part %d", i)
+		require.Equal(t, expectedSizes[i], part.size, "part %d", i)
+	}
+}
+
+func TestRecorderMPEGTSSegmentIndexAllIntra(t *testing.T) {
+	desc := segmentIndexVideoDesc()
+
+	// every frame is an IDR: parts are cut every 1000ms and not at every frame.
+	// Unlike fMP4, the frame at 3000ms is written, and it finds the duration reached
+	// since the part started at 2000ms: it is the only frame of the fourth part.
 	res := recordSegmentIndexTest(t, desc, conf.RecordFormatMPEGTS, true,
 		writeSegmentIndexVideo(desc, func(int) bool { return true }))
 
-	require.Equal(t, ".ts", filepath.Ext(res.segPath))
-	require.NotEmpty(t, res.segBytes)
+	parts := checkSegmentIndexMPEGTS(t, res, 3000*time.Millisecond, 10*time.Second, true, false)
+
+	require.Len(t, parts, 4)
+	for i, part := range parts {
+		require.Equal(t, time.Duration(i)*time.Second, part.start)
+		require.True(t, part.sync)
+	}
+}
+
+func TestRecorderMPEGTSSegmentIndexAudioOnly(t *testing.T) {
+	desc := &description.Session{Medias: []*description.Media{{
+		Type:    description.MediaTypeAudio,
+		Formats: []rtspformat.Format{test.FormatMPEG4Audio},
+	}}}
+
+	// a unit every 200ms from 0 to 3000ms, parts are cut every 1000ms.
+	// Unlike fMP4, the unit at 3000ms is written, and it is the only one of the fourth part.
+	res := recordSegmentIndexTest(t, desc, conf.RecordFormatMPEGTS, true, func(subStream *stream.SubStream) {
+		baseNTP := time.Date(2008, 5, 20, 22, 15, 25, 0, time.UTC)
+
+		for ms := 0; ms <= 3000; ms += 200 {
+			d := time.Duration(ms) * time.Millisecond
+			subStream.WriteUnit(desc.Medias[0], desc.Medias[0].Formats[0], aacIndexUnit(10*time.Second+d, baseNTP.Add(d)))
+		}
+	})
+
+	parts := checkSegmentIndexMPEGTS(t, res, 3000*time.Millisecond, 10*time.Second, false, true)
+
+	require.Len(t, parts, 4)
+	for i, part := range parts {
+		require.Equal(t, time.Duration(i)*time.Second, part.start)
+		require.True(t, part.sync)
+	}
+}
+
+func TestRecorderMPEGTSSegmentIndexAudioFirst(t *testing.T) {
+	desc := segmentIndexAudioVideoDesc()
+
+	// audio every 400ms from 0 to 3200ms, video every 400ms from 100ms to 3300ms,
+	// each audio unit written before the video unit 100ms later, IDR at 100ms and 1700ms.
+	// Units are written as soon as they arrive, in this order:
+	// A0 V100 A400 V500 A800 V900 A1200 V1300 A1600 V1700 A2000 V2100 A2400 V2500 A2800 V2900 A3200 V3300
+	// The segment starts at A0 and ends at 3300ms.
+	// - part 1 starts at 0ms with audio, takes A0 V100 (IDR) A400 V500 A800 V900;
+	//   A1200 finds the duration reached and starts part 2.
+	//   Sync, and its start is the time of the IDR, 100ms, not 0ms.
+	// - part 2 starts at 1200ms, takes A1200 V1300 (not sync) A1600;
+	//   V1700 (IDR) finds a part that began in the middle of a GOP and starts part 3.
+	//   Not sync, start 1300ms.
+	// - part 3 starts at 1700ms on the IDR, takes V1700 A2000 V2100 A2400 V2500;
+	//   A2800 finds the duration reached and starts part 4. Sync, start 1700ms.
+	// - part 4 starts at 2800ms with audio, takes A2800 V2900 (not sync) A3200 V3300.
+	//   Not sync, start 2900ms.
+	res := recordSegmentIndexTest(t, desc, conf.RecordFormatMPEGTS, true, func(subStream *stream.SubStream) {
+		basePTS := 10 * time.Second
+		baseNTP := time.Date(2008, 5, 20, 22, 15, 25, 0, time.UTC)
+
+		for ms := 0; ms <= 3200; ms += 400 {
+			d := time.Duration(ms) * time.Millisecond
+			subStream.WriteUnit(desc.Medias[1], desc.Medias[1].Formats[0],
+				aacIndexUnit(basePTS+d, baseNTP.Add(d)))
+
+			v := d + 100*time.Millisecond
+			subStream.WriteUnit(desc.Medias[0], desc.Medias[0].Formats[0],
+				h264IndexUnit(basePTS+v, baseNTP.Add(v), ms == 0 || ms == 1600))
+		}
+	})
+
+	parts := checkSegmentIndexMPEGTS(t, res, 3300*time.Millisecond, 10*time.Second, true, true)
+
+	require.Len(t, parts, 4)
+	expectedStarts := []time.Duration{
+		100 * time.Millisecond,
+		1300 * time.Millisecond,
+		1700 * time.Millisecond,
+		2900 * time.Millisecond,
+	}
+	expectedSync := []bool{true, false, true, false}
+	for i, part := range parts {
+		require.Equal(t, expectedStarts[i], part.start, "part %d", i)
+		require.Equal(t, expectedSync[i], part.sync, "part %d", i)
+	}
+}
+
+func TestRecorderMPEGTSSegmentIndexDisabled(t *testing.T) {
+	desc := segmentIndexVideoDesc()
+
+	// same input as TestRecorderMPEGTSSegmentIndex, without index: no index file,
+	// no extra tables (only the ones the muxer writes by itself: at the beginning
+	// and at the IDR at 1400ms) and no extra part (16 frames, one packet each)
+	res := recordSegmentIndexTest(t, desc, conf.RecordFormatMPEGTS, false,
+		writeSegmentIndexVideo(desc, func(ms int) bool { return ms == 0 || ms == 1400 }))
 
 	entries, err := os.ReadDir(res.dir)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, filepath.Base(res.segPath), entries[0].Name())
+
+	require.Equal(t, (2+2+16)*188, len(res.segBytes))
+}
+
+func TestRecorderMPEGTSSegmentIndexTwoSegments(t *testing.T) {
+	desc := segmentIndexVideoDesc()
+
+	strm := &stream.Stream{
+		OrigDesc:          desc,
+		WriteQueueSize:    512,
+		UDPMaxPayloadSize: 1450,
+		Parent:            test.NilLogger,
+	}
+	err := strm.Initialize()
+	require.NoError(t, err)
+	defer strm.Close()
+
+	subStream := &stream.SubStream{
+		Stream:        strm,
+		UseRTPPackets: false,
+	}
+	err = subStream.Initialize()
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+
+	var mutex sync.Mutex
+	var results []*segmentIndexResult
+
+	w := &Recorder{
+		location:        time.UTC,
+		PathFormat:      filepath.Join(dir, "%path/%Y-%m-%d_%H-%M-%S-%f"),
+		Format:          conf.RecordFormatMPEGTS,
+		PartDuration:    1 * time.Second,
+		MaxPartSize:     50 * 1024 * 1024,
+		SegmentDuration: 2 * time.Second,
+		SegmentIndex:    true,
+		PathName:        "mypath",
+		Stream:          strm,
+		Parent:          test.NilLogger,
+		OnSegmentComplete: func(segPath string, duration time.Duration) {
+			mutex.Lock()
+			defer mutex.Unlock()
+
+			indexRead, _ := os.ReadFile(recordstore.SegmentIndexPath(segPath))
+			results = append(results, &segmentIndexResult{
+				segPath:   segPath,
+				duration:  duration,
+				indexRead: indexRead,
+			})
+		},
+	}
+	w.Initialize()
+
+	// every frame is an IDR. Frames every 200ms from 0 to 3000ms.
+	// - segment 1 starts at 0ms. The frame at 2000ms finds the segment duration reached and
+	//   starts segment 2; the duration of segment 1 is 2000ms.
+	//   Parts: 0ms (0ms to 800ms) and 1000ms (1000ms to 1800ms).
+	// - segment 2 starts at 2000ms. Parts: 2000ms (2000ms to 2800ms) and 3000ms (3000ms).
+	//   Its duration is 1000ms.
+	// Each segment has its own offsets, starting from 0.
+	basePTS := 10 * time.Second
+	baseNTP := time.Date(2008, 5, 20, 22, 15, 25, 0, time.UTC)
+
+	for ms := 0; ms <= 3000; ms += 200 {
+		d := time.Duration(ms) * time.Millisecond
+		subStream.WriteUnit(desc.Medias[0], desc.Medias[0].Formats[0],
+			h264IndexUnit(basePTS+d, baseNTP.Add(d), true))
+	}
+
+	time.Sleep(100 * time.Millisecond)
+
+	w.Close()
+
+	mutex.Lock()
+	defer mutex.Unlock()
+
+	require.Len(t, results, 2)
+
+	entries, err := os.ReadDir(filepath.Join(dir, "mypath"))
+	require.NoError(t, err)
+	require.Len(t, entries, 4)
+
+	for i, ca := range []struct {
+		duration       time.Duration
+		firstDTS       time.Duration
+		expectedStarts []time.Duration
+	}{
+		{
+			2000 * time.Millisecond,
+			10 * time.Second,
+			[]time.Duration{0, 1000 * time.Millisecond},
+		},
+		{
+			1000 * time.Millisecond,
+			12 * time.Second,
+			[]time.Duration{0, 1000 * time.Millisecond},
+		},
+	} {
+		res := results[i]
+
+		var err2 error
+		res.segBytes, err2 = os.ReadFile(res.segPath)
+		require.NoError(t, err2)
+
+		parts := checkSegmentIndexMPEGTSContent(t, res, ca.duration, ca.firstDTS, true, false)
+
+		require.Len(t, parts, 2, "segment %d", i)
+		for j, part := range parts {
+			require.Equal(t, ca.expectedStarts[j], part.start, "segment %d part %d", i, j)
+			require.True(t, part.sync, "segment %d part %d", i, j)
+		}
+	}
 }

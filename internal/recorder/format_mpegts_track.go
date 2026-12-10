@@ -63,6 +63,7 @@ func (t *formatMPEGTSTrack) write(
 			startNTP:          ntp,
 			endAfterNTP:       segmentRoundEnd(ntp, t.f.ri.segmentRoundDuration, t.f.ri.location),
 			log:               t.f.ri,
+			index:             t.f.newSegmentIndex(dts),
 		}
 		t.f.currentSegment.initialize()
 		t.f.dw.setTarget(t.f.currentSegment)
@@ -87,20 +88,28 @@ func (t *formatMPEGTSTrack) write(
 			startNTP:          ntp,
 			endAfterNTP:       segmentRoundEnd(ntp, t.f.ri.segmentRoundDuration, t.f.ri.location),
 			log:               t.f.ri,
+			index:             t.f.newSegmentIndex(dts),
 		}
 		t.f.currentSegment.initialize()
 		t.f.dw.setTarget(t.f.currentSegment)
 
-	case (dts - t.f.currentSegment.lastFlush) >= t.f.ri.partDuration:
+	case (dts-t.f.currentSegment.lastFlush) >= t.f.ri.partDuration ||
+		t.f.currentSegment.index.needsCut(isVideo, randomAccess):
 		err := t.f.bw.Flush()
 		if err != nil {
 			return err
 		}
 
+		t.f.currentSegment.index.endPart()
 		t.f.currentSegment.lastFlush = dts
 	}
 
 	t.f.currentSegment.lastDTS = dts
+
+	err := t.f.currentSegment.index.beginUnit(dts, isVideo, randomAccess)
+	if err != nil {
+		return err
+	}
 
 	return cb(t.track)
 }
